@@ -10,7 +10,7 @@ const blacklistTokenModel=require("../models/blacklist.model")
  */
 
 async function registerUserController(req,res){
-  
+  try {
     const {username,email,password}=req.body
 
     if(!username || !email || !password){
@@ -21,9 +21,6 @@ async function registerUserController(req,res){
     })
 
     if(isUserExist){
-        /*
-        if username or email already exists
-        */
         return res.status(400).json({message:"User already exists"})
     }
     const hashedPassword=await bcrypt.hash(password,10)
@@ -52,6 +49,10 @@ async function registerUserController(req,res){
             username:user.username,
             email:user.email
         }})
+  } catch (error) {
+    console.error("registerUserController error:", error);
+    res.status(500).json({message:"Internal server error"})
+  }
 }
 
 
@@ -62,6 +63,7 @@ async function registerUserController(req,res){
  */
 
 async function loginUserController(req,res){
+  try {
     const {username,email,password}=req.body
     if((!username && !email) || !password){
         return res.status(400).json({message:"Email or username and password are required"})
@@ -104,6 +106,10 @@ async function loginUserController(req,res){
             username:user.username,
             email:user.email
         }})
+  } catch (error) {
+    console.error("loginUserController error:", error);
+    res.status(500).json({message:"Internal server error"})
+  }
 }
 
 /**
@@ -113,6 +119,7 @@ async function loginUserController(req,res){
  */
 
 async function logoutUserController(req,res){
+  try {
     const token=req.cookies.token
     if(!token){
         return res.status(400).json({message:"No token found"})
@@ -124,6 +131,10 @@ async function logoutUserController(req,res){
     const blacklistToken=await blacklistTokenModel.create({token})
     res.clearCookie("token")
     res.status(200).json({message:"User logged out successfully"}) 
+  } catch (error) {
+    console.error("logoutUserController error:", error);
+    res.status(500).json({message:"Internal server error"})
+  }
 }
 
 /**
@@ -133,13 +144,18 @@ async function logoutUserController(req,res){
  */
 
 async function getCurrentUserController(req,res){
+  try {
     const user=await userModel.findById(req.user.id)
-    res.status(200).json({message:"User  fetched successfully",user:{
+    res.status(200).json({message:"User fetched successfully",user:{
             id:user._id,
             username:user.username,
             email:user.email
         }
     })
+  } catch (error) {
+    console.error("getCurrentUserController error:", error);
+    res.status(500).json({message:"Internal server error"})
+  }
 }
 
 module.exports={registerUserController,

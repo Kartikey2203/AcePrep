@@ -14,7 +14,8 @@ export async function registerUser(email,password,username) {
         });
         return response.data;
     } catch (error) {
-        console.log(error);
+        console.error("registerUser error:", error.response?.data || error.message);
+        throw error;
     }
 } 
 
@@ -26,7 +27,8 @@ export async function loginUser(email,password) {
         });
         return response.data;
     } catch (error) {
-        console.log(error);
+        console.error("loginUser error:", error.response?.data || error.message);
+        throw error;
     }
 } 
 
