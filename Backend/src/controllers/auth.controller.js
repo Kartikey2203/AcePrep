@@ -33,7 +33,7 @@ async function registerUserController(req,res){
     
     const token=jwt.sign({id:user._id,username:user.username},
         process.env.JWT_SECRET,
-        {expiresIn:"1d"})
+        {expiresIn:"1h"})
     
     const isProduction = process.env.NODE_ENV === 'production';
     res.cookie("token",token,{

@@ -27,7 +27,7 @@ router.post("/login",authController.loginUserController)
  * @access public
  */
 
-router.get("/logout",authController.logoutUserController)
+router.post("/logout",authController.logoutUserController)
 
 /**
  * @description get current user

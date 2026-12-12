@@ -87,7 +87,12 @@ async function generateInterviewReport(req, res) {
 
 async function getInterviewReport(req, res) {
   try {
-    const interviewReport = await InterviewReportModel.findById(req.params.id);
+    const interviewReport = await InterviewReportModel.findOne({_id:req.params.id,
+      user:req.user.id
+    });
+    // if(!interviewReport){
+    //   return res.status(404).json({ success: false, message: "Interview report not found" });
+    // }
     res.status(200).json({
       success: true,
       message: "Interview report fetched successfully",
@@ -129,9 +134,9 @@ async function getAllInterviewReports(req, res) {
 *@description:Generate resume PDF
 */
 
-async function generateResumePDF(req, res) {
+async function generateResumePDF(req, res) { 
   const {interviewReportId}=req.params;
-  const interviewReport = await InterviewReportModel.findById(interviewReportId).populate('user');
+  const interviewReport = await InterviewReportModel.findOne({_id:interviewReportId,user:req.user.id});
   if(!interviewReport){
     return res.status(404).json({ success: false, message: "Interview report not found" });
   }
