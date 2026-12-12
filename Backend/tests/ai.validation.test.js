@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   generateInterviewReport,
   generateResumePDF,
+  callWithRetry,
   setAiClient,
   resetAiClient,
 } = require("../services/ai.service");
@@ -42,6 +43,8 @@ const validReportPayload = {
 
 test.afterEach(() => {
   resetAiClient();
+  delete process.env.GEMINI_MODEL;
+  delete process.env.GEMINI_TIMEOUT_MS;
 });
 
 test("generateInterviewReport retries when mocked Gemini returns invalid JSON once then valid JSON", async () => {
@@ -163,4 +166,84 @@ test("request body Zod schemas validate auth and report payloads", () => {
     }).success,
     false
   );
+});
+
+test("generateInterviewReport uses GEMINI_MODEL env var and passes timeout + abortSignal", async () => {
+  process.env.GEMINI_MODEL = "gemini-2.5-flash";
+  process.env.GEMINI_TIMEOUT_MS = "1500";
+
+  let capturedParams = null;
+  setAiClient({
+    models: {
+      generateContent: async (params) => {
+        capturedParams = params;
+        return { text: JSON.stringify(validReportPayload) };
+      },
+    },
+  });
+
+  await generateInterviewReport({
+    resume: "Resume",
+    selfDescription: "Backend",
+    jobDescription: "Engineer",
+  });
+
+  assert.equal(capturedParams.model, "gemini-2.5-flash");
+  assert.equal(capturedParams.config.httpOptions.timeout, 1500);
+  assert.ok(capturedParams.config.abortSignal instanceof AbortSignal);
+});
+
+test("generateInterviewReport aborts and throws 504 when Gemini exceeds GEMINI_TIMEOUT_MS", async () => {
+  process.env.GEMINI_TIMEOUT_MS = "30";
+  let signalAborted = false;
+
+  setAiClient({
+    models: {
+      generateContent: ({ config }) =>
+        new Promise((resolve) => {
+          config.abortSignal.addEventListener("abort", () => {
+            signalAborted = true;
+          });
+          setTimeout(() => resolve({ text: JSON.stringify(validReportPayload) }), 200);
+        }),
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      generateInterviewReport({
+        resume: "Resume",
+        selfDescription: "Backend",
+        jobDescription: "Engineer",
+      }),
+    (err) => {
+      assert.equal(err.status, 504);
+      assert.match(err.message, /timed out/i);
+      return true;
+    }
+  );
+  assert.equal(signalAborted, true);
+});
+
+test("callWithRetry fails fast instead of sleeping 20s when retry-after exceeds wait budget", async () => {
+  let attempts = 0;
+  const startedAt = Date.now();
+
+  await assert.rejects(
+    () =>
+      callWithRetry(
+        async () => {
+          attempts += 1;
+          const err = new Error("429 RESOURCE_EXHAUSTED. Please retry in 20s");
+          err.status = 429;
+          throw err;
+        },
+        { retries: 3, maxTotalWaitMs: 200, baseDelayMs: 50 }
+      ),
+    /429/
+  );
+
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(attempts, 1);
+  assert.ok(elapsedMs < 200, `Expected fast failure under 200ms, got ${elapsedMs}ms`);
 });

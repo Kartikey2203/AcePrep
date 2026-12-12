@@ -1,5 +1,4 @@
 const { GoogleGenAI } = require("@google/genai")
-const puppeteer = require("puppeteer")
 const createDOMPurify = require("dompurify")
 const { JSDOM } = require("jsdom")
 const {
@@ -7,6 +6,26 @@ const {
     resumePdfOutputSchema,
     formatZodError,
 } = require("../src/validators/schemas")
+
+const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
+const DEFAULT_GEMINI_TIMEOUT_MS = 30000
+const DEFAULT_PUPPETEER_TIMEOUT_MS = 20000
+const DEFAULT_MAX_RETRY_WAIT_MS = 5000
+
+function getGeminiModel() {
+    // Allow switching Gemini models via env var without redeploying code
+    return process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+}
+
+function getGeminiTimeoutMs() {
+    const parsed = Number(process.env.GEMINI_TIMEOUT_MS)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_GEMINI_TIMEOUT_MS
+}
+
+function getPuppeteerTimeoutMs() {
+    const parsed = Number(process.env.PUPPETEER_TIMEOUT_MS)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PUPPETEER_TIMEOUT_MS
+}
 
 // Lazy-initialize the default Gemini client so importing this module in tests or tools without an API key
 // does not emit warnings or bind an unmockable singleton.
@@ -49,7 +68,9 @@ function sanitizeResumeHtml(htmlContent) {
 
 
 
-async function callWithRetry(fn, retries = 3) {
+async function callWithRetry(fn, { retries = 3, maxTotalWaitMs = DEFAULT_MAX_RETRY_WAIT_MS, baseDelayMs = 500 } = {}) {
+    let totalWaitedMs = 0;
+
     for (let attempt = 1; attempt <= retries; attempt++) {
         try {
             return await fn();
@@ -57,10 +78,19 @@ async function callWithRetry(fn, retries = 3) {
             const is429 = err?.status === 429 || err?.message?.includes("429") || err?.message?.includes("RESOURCE_EXHAUSTED");
             const is503 = err?.status === 503 || err?.message?.toLowerCase().includes("unavailable") || err?.message?.toLowerCase().includes("high demand");
             if ((is429 || is503) && attempt < retries) {
-                // Parse retryDelay from error message e.g. "Please retry in 18.9s"
+                const remainingBudgetMs = maxTotalWaitMs - totalWaitedMs;
                 const match = err.message?.match(/retry in (\d+(\.\d+)?)/i);
-                const waitMs = match ? Math.ceil(parseFloat(match[1])) * 1000 : 20000;
-                console.log(`Rate limited/unavailable. Retrying in ${waitMs / 1000}s (attempt ${attempt}/${retries})...`);
+                const serverRequestedMs = match ? Math.ceil(parseFloat(match[1])) * 1000 : null;
+
+                // Never block an HTTP worker for 20s+ sleeps: if the server's retry-after exceeds our total wait budget,
+                // or our wait budget is exhausted, fail fast so the client gets an immediate 503 instead of hanging.
+                if (remainingBudgetMs <= 0 || (serverRequestedMs !== null && serverRequestedMs > remainingBudgetMs)) {
+                    throw err;
+                }
+
+                const backoffMs = baseDelayMs * Math.pow(2, attempt - 1);
+                const waitMs = Math.min(serverRequestedMs ?? backoffMs, remainingBudgetMs);
+                totalWaitedMs += waitMs;
                 await new Promise(r => setTimeout(r, waitMs));
             } else {
                 throw err;
@@ -69,19 +99,48 @@ async function callWithRetry(fn, retries = 3) {
     }
 }
 
+async function callGeminiWithTimeout({ model, contents }) {
+    const timeoutMs = getGeminiTimeoutMs();
+    const controller = new AbortController();
+    let timer;
+
+    // @google/genai v1.46.0 supports both config.abortSignal and config.httpOptions.timeout;
+    // combine them with a Promise race so stalled calls or mocks that ignore AbortSignal always abort with 504.
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const timeoutErr = new Error(`Gemini API request timed out after ${timeoutMs}ms`);
+            timeoutErr.status = 504;
+            controller.abort(timeoutErr);
+            reject(timeoutErr);
+        }, timeoutMs);
+    });
+
+    try {
+        return await Promise.race([
+            getAiClient().models.generateContent({
+                model,
+                contents,
+                config: {
+                    responseMimeType: "application/json",
+                    abortSignal: controller.signal,
+                    httpOptions: { timeout: timeoutMs },
+                },
+            }),
+            timeoutPromise,
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function generateAndValidateJson({ contents, schema, label, maxValidationRetries = 2 }) {
     let lastReason = "Unknown AI output error";
+    const model = getGeminiModel();
 
     // Retry when Gemini returns empty text, malformed JSON, or JSON failing Zod schema validation
     // so transient formatting glitches do not immediately fail the user's request or corrupt MongoDB writes.
     for (let attempt = 0; attempt <= maxValidationRetries; attempt++) {
-        const response = await callWithRetry(() => getAiClient().models.generateContent({
-            model: "gemini-3-flash-preview",
-            contents,
-            config: {
-                responseMimeType: "application/json",
-            }
-        }));
+        const response = await callWithRetry(() => callGeminiWithTimeout({ model, contents }));
 
         const text = response?.text;
         if (!text) {
@@ -191,14 +250,19 @@ Return ONLY the JSON, no markdown, no explanation.`
 
 async function generatePdfFromHtml(htmlContent) {
     const sanitizedHtml = sanitizeResumeHtml(htmlContent);
+    const puppeteerTimeoutMs = getPuppeteerTimeoutMs();
+    // Lazy-require Puppeteer so importing ai.service for report generation or unit tests avoids loading Chromium config upfront
+    const puppeteer = require("puppeteer");
 
     const browser = await puppeteer.launch({
         headless: true,
+        timeout: puppeteerTimeoutMs,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
 
     try {
         const page = await browser.newPage();
+        page.setDefaultTimeout(puppeteerTimeoutMs);
 
         // Disable JS execution inside Chromium as defense-in-depth in case any script payload survives HTML sanitization
         await page.setJavaScriptEnabled(false);
@@ -207,11 +271,12 @@ async function generatePdfFromHtml(htmlContent) {
         await page.setRequestInterception(true);
         page.on("request", (req) => req.abort());
 
-        await page.setContent(sanitizedHtml, { waitUntil: "domcontentloaded" });
+        await page.setContent(sanitizedHtml, { waitUntil: "domcontentloaded", timeout: puppeteerTimeoutMs });
         const pdf = await page.pdf({
             format: 'A4',
             printBackground: true,
-            margin: { top: '1cm', right: '1cm', bottom: '1cm', left: '1cm' }
+            margin: { top: '1cm', right: '1cm', bottom: '1cm', left: '1cm' },
+            timeout: puppeteerTimeoutMs
         });
         return pdf;
     } finally {
@@ -255,6 +320,7 @@ module.exports = {
   generateResumePDF,
   generatePdfFromHtml,
   sanitizeResumeHtml,
+  callWithRetry,
   setAiClient,
   resetAiClient,
 }

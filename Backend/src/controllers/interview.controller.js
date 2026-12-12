@@ -82,6 +82,9 @@ async function generateInterviewReport(req, res) {
     if (error?.status === 502) {
       return res.status(502).json({ success: false, message: errorMessage });
     }
+    if (error?.status === 504) {
+      return res.status(504).json({ success: false, message: errorMessage });
+    }
     res.status(500).json({ success: false, message: errorMessage });
   }
 }
@@ -182,6 +185,9 @@ async function generateResumePDF(req, res) {
     }
     if (error?.status === 502) {
       return res.status(502).json({ success: false, message: errorMessage });
+    }
+    if (error?.status === 504) {
+      return res.status(504).json({ success: false, message: errorMessage });
     }
     res.status(500).json({ success: false, message: "Failed to generate resume PDF" });
   }
