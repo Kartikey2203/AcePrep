@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const pdfParse = require("pdf-parse");
 const { generateInterviewReport: generateInterviewReportAI, generateResumePDF: generateResumePDFAI } = require("../../services/ai.service");
 const InterviewReportModel = require("../models/interviewReport.model");
@@ -134,16 +135,39 @@ async function getAllInterviewReports(req, res) {
 *@description:Generate resume PDF
 */
 
-async function generateResumePDF(req, res) { 
-  const {interviewReportId}=req.params;
-  const interviewReport = await InterviewReportModel.findOne({_id:interviewReportId,user:req.user.id});
-  if(!interviewReport){
-    return res.status(404).json({ success: false, message: "Interview report not found" });
+async function generateResumePDF(req, res) {
+  try {
+    const { interviewReportId } = req.params;
+
+    // Validate ObjectId format before querying so malformed IDs return 400 instead of a Mongoose CastError 500
+    if (!mongoose.isValidObjectId(interviewReportId)) {
+      return res.status(400).json({ success: false, message: "Invalid interview report ID" });
+    }
+
+    // Scope by req.user.id to prevent IDOR, and populate only username/email (excluding password hash) so AI gets real contact info instead of a raw ObjectId
+    const interviewReport = await InterviewReportModel.findOne({
+      _id: interviewReportId,
+      user: req.user.id,
+    }).populate("user", "username email");
+
+    if (!interviewReport) {
+      return res.status(404).json({ success: false, message: "Interview report not found" });
+    }
+
+    const { resume, jobDescription, selfDescription, user } = interviewReport;
+    // Match generateResumePDFAI(resume, selfDescription, jobDescription, userInfo) parameter order so descriptions are not swapped
+    const resumePDFBuffer = await generateResumePDFAI(resume, selfDescription, jobDescription, user);
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", "attachment; filename=resume.pdf");
+    res.send(resumePDFBuffer);
+  } catch (error) {
+    console.error("Generate resume PDF error:", error?.message || error);
+    const errorMessage = error?.message || "Failed to generate resume PDF";
+    if (error?.status === 503 || (errorMessage && errorMessage.toLowerCase().includes("unavailable"))) {
+      return res.status(503).json({ success: false, message: "AI service unavailable right now due to high demand. Please try again in a moment." });
+    }
+    res.status(500).json({ success: false, message: "Failed to generate resume PDF" });
   }
-  const {resume,jobDescription,selfDescription, user}=interviewReport;
-  const resumePDFBuffer = await generateResumePDFAI(resume,jobDescription,selfDescription, user);
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", "attachment; filename=resume.pdf");
-  res.send(resumePDFBuffer);
 }
 module.exports = { generateInterviewReport, getInterviewReport, getAllInterviewReports, generateResumePDF };
