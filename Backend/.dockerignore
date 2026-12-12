@@ -1,0 +1,8 @@
+node_modules
+.env
+*.log
+err.txt
+out.txt
+node_error.txt
+models.json
+tests

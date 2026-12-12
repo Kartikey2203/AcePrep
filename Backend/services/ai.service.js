@@ -306,6 +306,8 @@ async function generatePdfFromHtml(htmlContent, { deadlineAt = null, deadlineMs 
 
     const browser = await puppeteer.launch({
         headless: true,
+        // Allow containerized deployments (e.g., Docker) to point Puppeteer at system-installed Chromium
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
         timeout: puppeteerTimeoutMs,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
