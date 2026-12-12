@@ -118,6 +118,10 @@ const interviewReportSchema = new mongoose.Schema({
     timestamps:true
 });
 
+// Compound index matching getAllInterviewReports's filter + sort ({ user: userId }).sort({ createdAt: -1 })
+// so user history lookups stay indexed rather than doing collection scans + in-memory sorts.
+interviewReportSchema.index({ user: 1, createdAt: -1 });
+
  const InterviewReportModel = mongoose.model("InterviewReport",interviewReportSchema);
 
  module.exports = InterviewReportModel;
