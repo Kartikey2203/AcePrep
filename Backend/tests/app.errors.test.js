@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
 const app = require("../src/app");
 const { validateRequiredEnv } = require("../src/config/env");
 
@@ -66,4 +67,46 @@ test("validateRequiredEnv throws when required variables are missing and passes 
       GOOGLE_GENAI_API_KEY: "key",
     })
   );
+});
+
+test("GET /health reports 503 degraded when DB is disconnected and 200 ok when connected", async () => {
+  const originalDescriptor = Object.getOwnPropertyDescriptor(
+    mongoose.connection,
+    "readyState"
+  );
+
+  const server = app.listen(0);
+  try {
+    const port = server.address().port;
+    const url = `http://127.0.0.1:${port}/health`;
+
+    // Disconnected (readyState 0) -> 503 degraded
+    Object.defineProperty(mongoose.connection, "readyState", {
+      configurable: true,
+      get: () => 0,
+    });
+    const downRes = await fetch(url);
+    assert.equal(downRes.status, 503);
+    const downBody = await downRes.json();
+    assert.equal(downBody.status, "degraded");
+    assert.equal(downBody.database.ready, false);
+    assert.equal(downBody.database.state, "disconnected");
+
+    // Connected (readyState 1) -> 200 ok
+    Object.defineProperty(mongoose.connection, "readyState", {
+      configurable: true,
+      get: () => 1,
+    });
+    const upRes = await fetch(url);
+    assert.equal(upRes.status, 200);
+    const upBody = await upRes.json();
+    assert.equal(upBody.status, "ok");
+    assert.equal(upBody.database.ready, true);
+    assert.equal(upBody.database.state, "connected");
+  } finally {
+    server.close();
+    if (originalDescriptor) {
+      Object.defineProperty(mongoose.connection, "readyState", originalDescriptor);
+    }
+  }
 });

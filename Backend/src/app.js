@@ -2,8 +2,16 @@ const express = require("express");
 const cookieParser = require("cookie-parser");
 const cors = require("cors");
 const multer = require("multer");
+const mongoose = require("mongoose");
 
 const app = express();
+
+const DB_READY_STATES = {
+    0: "disconnected",
+    1: "connected",
+    2: "connecting",
+    3: "disconnecting",
+};
 
 function parseTrustProxy(value) {
     // Default to off (false) so clients cannot spoof X-Forwarded-For headers when not behind a reverse proxy.
@@ -51,6 +59,21 @@ app.use(cors({
     },
     credentials: true
 }));
+
+// Readiness endpoint for Docker and load balancers — returns 200 only when MongoDB is connected
+app.get("/health", (_req, res) => {
+    const readyState = mongoose.connection.readyState;
+    const dbConnected = readyState === 1;
+    return res.status(dbConnected ? 200 : 503).json({
+        status: dbConnected ? "ok" : "degraded",
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+        database: {
+            ready: dbConnected,
+            state: DB_READY_STATES[readyState] || "unknown",
+        },
+    });
+});
 
 // Require all routes here
 const authRoutes = require("./routes/auth.routes");
