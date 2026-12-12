@@ -38,11 +38,12 @@ async function registerUserController(req,res){
         {expiresIn:"1h"})
     
     const isProduction = process.env.NODE_ENV === 'production';
+    // Match cookie maxAge (1 day = 86,400,000 ms) to JWT expiresIn ("1d") so the browser does not drop valid sessions early
     res.cookie("token",token,{
         httpOnly:true,
         secure: isProduction,
         sameSite: 'lax',
-        maxAge:3600000
+        maxAge: 24 * 60 * 60 * 1000
     })
 
     res.status(201).json({message:"User registered successfully",
@@ -97,11 +98,12 @@ async function loginUserController(req,res){
         {expiresIn:"1d"})
     
     const isProduction = process.env.NODE_ENV === 'production';
+    // Match cookie maxAge (1 day = 86,400,000 ms) to JWT expiresIn ("1d") so the browser does not drop valid sessions early
     res.cookie("token",token,{
         httpOnly:true,
         secure: isProduction,
         sameSite: 'lax',
-        maxAge:3600000
+        maxAge: 24 * 60 * 60 * 1000
     })
     
     res.status(200).json({message:"User logged in successfully",
@@ -124,16 +126,21 @@ async function loginUserController(req,res){
 
 async function logoutUserController(req,res){
   try {
-    const token=req.cookies.token
+    const token=req.cookies?.token
     if(!token){
-        return res.status(400).json({message:"No token found"})
+        return res.status(401).json({message:"No token found"})
     }
     const isTokenBlacklisted=await blacklistTokenModel.findOne({token})
     if(isTokenBlacklisted){
-        return res.status(400).json({message:"Token already blacklisted"})
+        return res.status(401).json({message:"Token already blacklisted"})
     }
-    const blacklistToken=await blacklistTokenModel.create({token})
-    res.clearCookie("token")
+    await blacklistTokenModel.create({token})
+    const isProduction = process.env.NODE_ENV === 'production';
+    res.clearCookie("token", {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: 'lax',
+    })
     res.status(200).json({message:"User logged out successfully"}) 
   } catch (error) {
     console.error("logoutUserController error:", error);
@@ -150,6 +157,9 @@ async function logoutUserController(req,res){
 async function getCurrentUserController(req,res){
   try {
     const user=await userModel.findById(req.user.id)
+    if (!user) {
+        return res.status(404).json({ message: "User not found" });
+    }
     res.status(200).json({message:"User fetched successfully",user:{
             id:user._id,
             username:user.username,

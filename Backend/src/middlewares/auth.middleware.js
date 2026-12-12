@@ -2,29 +2,33 @@ const jwt = require("jsonwebtoken");
 const blacklistTokenModel = require("../models/blacklist.model");
 
 async function authMiddleware(req, res, next) {
-  const token = req.cookies.token;
-  console.log("authMiddleware - Token present:", !!token);
-  console.log("authMiddleware - Cookies:", Object.keys(req.cookies));
-  
-  if (!token) {
-    console.error("authMiddleware - No token found in cookies");
-    return res.status(400).json({ message: "No token found" });
-  }
+  const token = req.cookies?.token;
 
-  const isTokenBlacklisted = await blacklistTokenModel.findOne({ token });
-  if (isTokenBlacklisted) {
-    console.error("authMiddleware - Token is blacklisted");
-    return res.status(400).json({ message: "Token is invalid" });
+  // Return 401 Unauthorized (not 400) so clients/browsers treat missing credentials as unauthenticated
+  if (!token) {
+    return res.status(401).json({ message: "Unauthorized: no token provided" });
   }
 
   try {
+    // Keep blacklist lookup inside try/catch so a DB error is caught cleanly instead of causing an unhandled rejection
+    const isTokenBlacklisted = await blacklistTokenModel.findOne({ token });
+    if (isTokenBlacklisted) {
+      return res.status(401).json({ message: "Unauthorized: token has been revoked" });
+    }
+
     const decodedToken = jwt.verify(token, process.env.JWT_SECRET);
     req.user = decodedToken;
-    console.log("authMiddleware - User authenticated:", req.user.id);
     next();
   } catch (error) {
-    console.error("authMiddleware - Token verification failed:", error.message);
-    return res.status(400).json({ message: "Invalid token" });
+    if (
+      error.name === "JsonWebTokenError" ||
+      error.name === "TokenExpiredError" ||
+      error.name === "NotBeforeError"
+    ) {
+      return res.status(401).json({ message: "Unauthorized: invalid or expired token" });
+    }
+    console.error("authMiddleware error:", error.message);
+    return res.status(500).json({ message: "Internal server error" });
   }
 }
 
