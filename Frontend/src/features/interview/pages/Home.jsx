@@ -140,17 +140,17 @@ const Home = () => {
                   ) : (
                     <>
                       <span>Click to upload your resume</span>
-                      <span>PDF, DOC, DOCX — max 4 MB</span>
+                      <span>PDF — max 4 MB</span>
                     </>
                   )}
                 </div>
-                <input 
-                  onChange={handleFileSelect}
-                  type="file" 
-                  name="resume" 
-                  id="resume" 
-                  accept=".pdf,.doc,.docx" 
-                />
+                  <input 
+                    onChange={handleFileSelect}
+                    type="file" 
+                    name="resume" 
+                    id="resume" 
+                    accept=".pdf,application/pdf" 
+                  />
               </div>
             </div>
 
