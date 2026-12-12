@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const pdfParse = require("pdf-parse");
 const { generateInterviewReport: generateInterviewReportAI, generateResumePDF: generateResumePDFAI } = require("../../services/ai.service");
 const InterviewReportModel = require("../models/interviewReport.model");
+const { generateReportBodySchema, formatZodError } = require("../validators/schemas");
 
 
 /*
@@ -19,10 +20,11 @@ async function generateInterviewReport(req, res) {
       console.error("Error: Resume file is required");
       return res.status(400).json({ success: false, message: "Resume file is required" });
     }
-    
-    if (!req.body.selfDescription || !req.body.jobDescription) {
-      console.error("Error: Missing self description or job description");
-      return res.status(400).json({ success: false, message: "Self description and job description are required" });
+
+    // Validate and bound text inputs with Zod before passing them to the LLM prompt
+    const parsedBody = generateReportBodySchema.safeParse(req.body || {});
+    if (!parsedBody.success) {
+      return res.status(400).json({ success: false, message: formatZodError(parsedBody.error) });
     }
 
     let resumeContent = "";
@@ -45,8 +47,7 @@ async function generateInterviewReport(req, res) {
       resumeMimeType = resumeFile.mimetype === "application/pdf" ? "application/pdf" : "text/plain";
     }
     
-    const selfDescription = req.body.selfDescription;
-    const jobDescription = req.body.jobDescription;
+    const { selfDescription, jobDescription } = parsedBody.data;
     
     console.log("Generating interview report with:", { resumeSize: resumeContent.length, hasBuffer: !!resumeBuffer, selfDescription, jobDescription });
     
@@ -78,6 +79,9 @@ async function generateInterviewReport(req, res) {
     if (error?.status === 503 || (errorMessage && errorMessage.toLowerCase().includes("unavailable"))) {
       return res.status(503).json({ success: false, message: "AI service unavailable right now due to high demand. Please try again in a moment." });
     }
+    if (error?.status === 502) {
+      return res.status(502).json({ success: false, message: errorMessage });
+    }
     res.status(500).json({ success: false, message: errorMessage });
   }
 }
@@ -88,12 +92,21 @@ async function generateInterviewReport(req, res) {
 
 async function getInterviewReport(req, res) {
   try {
-    const interviewReport = await InterviewReportModel.findOne({_id:req.params.id,
-      user:req.user.id
+    // Reject malformed IDs with 400 before querying MongoDB
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid interview report ID" });
+    }
+
+    const interviewReport = await InterviewReportModel.findOne({
+      _id: req.params.id,
+      user: req.user.id,
     });
-    // if(!interviewReport){
-    //   return res.status(404).json({ success: false, message: "Interview report not found" });
-    // }
+
+    // Return 404 when the report does not exist or belongs to a different user
+    if (!interviewReport) {
+      return res.status(404).json({ success: false, message: "Interview report not found" });
+    }
+
     res.status(200).json({
       success: true,
       message: "Interview report fetched successfully",
@@ -166,6 +179,9 @@ async function generateResumePDF(req, res) {
     const errorMessage = error?.message || "Failed to generate resume PDF";
     if (error?.status === 503 || (errorMessage && errorMessage.toLowerCase().includes("unavailable"))) {
       return res.status(503).json({ success: false, message: "AI service unavailable right now due to high demand. Please try again in a moment." });
+    }
+    if (error?.status === 502) {
+      return res.status(502).json({ success: false, message: errorMessage });
     }
     res.status(500).json({ success: false, message: "Failed to generate resume PDF" });
   }

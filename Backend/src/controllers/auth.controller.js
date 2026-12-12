@@ -2,6 +2,7 @@ const userModel=require("../models/user.model")
 const bcrypt=require("bcrypt")
 const jwt=require("jsonwebtoken")
 const blacklistTokenModel=require("../models/blacklist.model")
+const { registerSchema, loginSchema, formatZodError } = require("../validators/schemas")
 
 /**
  * @description register user controller
@@ -11,11 +12,12 @@ const blacklistTokenModel=require("../models/blacklist.model")
 
 async function registerUserController(req,res){
   try {
-    const {username,email,password}=req.body
-
-    if(!username || !email || !password){
-        return res.status(400).json({message:"All fields are required"})
+    // Validate input shape, email format, and password length upfront so malformed payloads fail fast with 400
+    const parsed = registerSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+        return res.status(400).json({ message: formatZodError(parsed.error) });
     }
+    const { username, email, password } = parsed.data;
     const isUserExist=await userModel.findOne({
         $or:[{username},{email}]
     })
@@ -64,10 +66,12 @@ async function registerUserController(req,res){
 
 async function loginUserController(req,res){
   try {
-    const {username,email,password}=req.body
-    if((!username && !email) || !password){
-        return res.status(400).json({message:"Email or username and password are required"})
+    // Validate that either email or username plus password are non-empty strings (prevents object/operator injection)
+    const parsed = loginSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+        return res.status(400).json({ message: formatZodError(parsed.error) });
     }
+    const { username, email, password } = parsed.data;
     const queryConditions = [];
     if (email) {
         queryConditions.push({ email: email });
