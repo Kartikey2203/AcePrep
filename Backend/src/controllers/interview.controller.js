@@ -10,10 +10,6 @@ const { generateReportBodySchema, formatZodError } = require("../validators/sche
 */
 async function generateInterviewReport(req, res) {
   try {
-    console.log("generateInterviewReport - req.file:", req.file ? `size: ${req.file.size}` : "NO FILE");
-    console.log("generateInterviewReport - req.body:", Object.keys(req.body));
-    console.log("generateInterviewReport - req.user:", req.user ? req.user.id : "NO USER");
-    
     const resumeFile = req.file;
     
     if (!resumeFile) {
@@ -48,8 +44,6 @@ async function generateInterviewReport(req, res) {
     }
     
     const { selfDescription, jobDescription } = parsedBody.data;
-    
-    console.log("Generating interview report with:", { resumeSize: resumeContent.length, hasBuffer: !!resumeBuffer, selfDescription, jobDescription });
     
     const interviewReportbyAI = await generateInterviewReportAI({
       resume: resumeContent,

@@ -1,23 +1,39 @@
 const express = require("express");
-const app = express()
-const cookieParser=require("cookie-parser")
+const cookieParser = require("cookie-parser");
 const cors = require("cors");
+const multer = require("multer");
+
+const app = express();
+
+function parseTrustProxy(value) {
+    // Default to off (false) so clients cannot spoof X-Forwarded-For headers when not behind a reverse proxy.
+    // Enable via TRUST_PROXY (e.g., "1", "true", or "loopback") only when deployed behind a trusted proxy.
+    if (!value || value === "false" || value === "0") return false;
+    if (value === "true") return true;
+    const asNumber = Number(value);
+    if (Number.isInteger(asNumber) && asNumber > 0) return asNumber;
+    return value;
+}
+
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 app.use(express.json());
-app.use(cookieParser())
+app.use(cookieParser());
 
-// Build an exact CORS origin allowlist from CORS_ORIGINS (comma-separated) instead of substring matching
-// like origin.includes('localhost'), which can be bypassed by domains such as https://localhost.attacker.com.
-const rawCorsOrigins = process.env.CORS_ORIGINS;
-const defaultDevOrigins = process.env.NODE_ENV === "production"
-    ? []
-    : ["http://localhost:5173", "http://127.0.0.1:5173"];
+function getAllowedOrigins() {
+    // Build an exact CORS origin allowlist from CORS_ORIGINS (comma-separated) instead of substring matching
+    // like origin.includes('localhost'), which can be bypassed by domains such as https://localhost.attacker.com.
+    const rawCorsOrigins = process.env.CORS_ORIGINS;
+    const defaultDevOrigins = process.env.NODE_ENV === "production"
+        ? []
+        : ["http://localhost:5173", "http://127.0.0.1:5173"];
 
-const allowedOrigins = new Set(
-    (rawCorsOrigins ? rawCorsOrigins.split(",") : defaultDevOrigins)
-        .map((origin) => origin.trim().replace(/\/+$/, ""))
-        .filter(Boolean)
-);
+    return new Set(
+        (rawCorsOrigins ? rawCorsOrigins.split(",") : defaultDevOrigins)
+            .map((origin) => origin.trim().replace(/\/+$/, ""))
+            .filter(Boolean)
+    );
+}
 
 app.use(cors({
     origin: function (origin, callback) {
@@ -25,22 +41,52 @@ app.use(cors({
         if (!origin) return callback(null, true);
 
         const normalizedOrigin = origin.replace(/\/+$/, "");
-        if (allowedOrigins.has(normalizedOrigin)) {
+        if (getAllowedOrigins().has(normalizedOrigin)) {
             return callback(null, true);
         }
 
-        callback(new Error("CORS not allowed"));
+        const corsError = new Error("CORS not allowed");
+        corsError.status = 403;
+        callback(corsError);
     },
     credentials: true
 }));
 
-//  reuire all routes here
-const authRoutes=require("./routes/auth.routes")
-const interviewRoutes=require("./routes/interview.routes")
+// Require all routes here
+const authRoutes = require("./routes/auth.routes");
+const interviewRoutes = require("./routes/interview.routes");
 
-//  use all routes here
-app.use("/api/auth",authRoutes)
-app.use("/api/interview",interviewRoutes)
+// Mount all routes here
+app.use("/api/auth", authRoutes);
+app.use("/api/interview", interviewRoutes);
 
+// Global error handler — maps CORS, malformed JSON, and upload failures to proper 4xx codes
+// and hides unexpected internal error details in production.
+app.use((err, _req, res, _next) => {
+    if (err?.message === "CORS not allowed") {
+        return res.status(403).json({ success: false, message: "CORS not allowed" });
+    }
 
+    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+        return res.status(400).json({ success: false, message: "Invalid JSON payload" });
+    }
+
+    if (err instanceof multer.MulterError) {
+        const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+        return res.status(status).json({ success: false, message: err.message });
+    }
+
+    if (err?.status && err.status >= 400 && err.status < 500) {
+        return res.status(err.status).json({ success: false, message: err.message });
+    }
+
+    console.error("Unhandled Express error:", err?.message || err);
+    const isProduction = process.env.NODE_ENV === "production";
+    return res.status(err?.status || 500).json({
+        success: false,
+        message: isProduction ? "Internal server error" : (err?.message || "Internal server error"),
+    });
+});
+
+app.parseTrustProxy = parseTrustProxy;
 module.exports = app;
