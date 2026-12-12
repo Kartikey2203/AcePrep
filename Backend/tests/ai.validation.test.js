@@ -45,6 +45,7 @@ test.afterEach(() => {
   resetAiClient();
   delete process.env.GEMINI_MODEL;
   delete process.env.GEMINI_TIMEOUT_MS;
+  delete process.env.AI_REQUEST_DEADLINE_MS;
 });
 
 test("generateInterviewReport retries when mocked Gemini returns invalid JSON once then valid JSON", async () => {
@@ -246,4 +247,67 @@ test("callWithRetry fails fast instead of sleeping 20s when retry-after exceeds 
   const elapsedMs = Date.now() - startedAt;
   assert.equal(attempts, 1);
   assert.ok(elapsedMs < 200, `Expected fast failure under 200ms, got ${elapsedMs}ms`);
+});
+
+test("AI_REQUEST_DEADLINE_MS cancels remaining validation retries once the overall request deadline expires", async () => {
+  process.env.AI_REQUEST_DEADLINE_MS = "60";
+  process.env.GEMINI_TIMEOUT_MS = "500";
+  let calls = 0;
+
+  setAiClient({
+    models: {
+      generateContent: () =>
+        new Promise((resolve) => {
+          calls += 1;
+          setTimeout(() => resolve({ text: "{invalid json" }), 40);
+        }),
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      generateInterviewReport({
+        resume: "Resume",
+        selfDescription: "Backend",
+        jobDescription: "Engineer",
+      }),
+    (err) => {
+      assert.equal(err.status, 504);
+      assert.match(err.message, /deadline|timed out/i);
+      return true;
+    }
+  );
+
+  assert.ok(calls < 3, `Expected overall deadline to cancel remaining retries, got ${calls} calls`);
+});
+
+test("AI_REQUEST_DEADLINE_MS cancels remaining retries for PDF generation before launching Puppeteer", async () => {
+  process.env.AI_REQUEST_DEADLINE_MS = "50";
+  process.env.GEMINI_TIMEOUT_MS = "500";
+  let calls = 0;
+
+  setAiClient({
+    models: {
+      generateContent: () =>
+        new Promise((resolve) => {
+          calls += 1;
+          setTimeout(() => resolve({ text: JSON.stringify({ html: "" }) }), 35);
+        }),
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      generateResumePDF("Resume", "Self", "Job", {
+        username: "jane",
+        email: "jane@example.com",
+      }),
+    (err) => {
+      assert.equal(err.status, 504);
+      assert.match(err.message, /deadline|timed out/i);
+      return true;
+    }
+  );
+
+  assert.ok(calls < 3, `Expected overall deadline to cancel remaining PDF retries, got ${calls} calls`);
 });

@@ -10,6 +10,7 @@ const {
 const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 const DEFAULT_GEMINI_TIMEOUT_MS = 30000
 const DEFAULT_PUPPETEER_TIMEOUT_MS = 20000
+const DEFAULT_AI_REQUEST_DEADLINE_MS = 60000
 const DEFAULT_MAX_RETRY_WAIT_MS = 5000
 
 function getGeminiModel() {
@@ -25,6 +26,22 @@ function getGeminiTimeoutMs() {
 function getPuppeteerTimeoutMs() {
     const parsed = Number(process.env.PUPPETEER_TIMEOUT_MS)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PUPPETEER_TIMEOUT_MS
+}
+
+function getAiRequestDeadlineMs() {
+    const parsed = Number(process.env.AI_REQUEST_DEADLINE_MS)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AI_REQUEST_DEADLINE_MS
+}
+
+function createDeadlineError(label, deadlineMs) {
+    const err = new Error(`${label} exceeded overall request deadline (${deadlineMs}ms)`);
+    err.status = 504;
+    return err;
+}
+
+function getRemainingBudgetMs(deadlineAt, fallbackMs) {
+    if (!deadlineAt) return fallbackMs;
+    return Math.min(fallbackMs, Math.max(0, deadlineAt - Date.now()));
 }
 
 // Lazy-initialize the default Gemini client so importing this module in tests or tools without an API key
@@ -68,23 +85,37 @@ function sanitizeResumeHtml(htmlContent) {
 
 
 
-async function callWithRetry(fn, { retries = 3, maxTotalWaitMs = DEFAULT_MAX_RETRY_WAIT_MS, baseDelayMs = 500 } = {}) {
+async function callWithRetry(fn, { retries = 3, maxTotalWaitMs = DEFAULT_MAX_RETRY_WAIT_MS, baseDelayMs = 500, deadlineAt = null, deadlineMs = DEFAULT_AI_REQUEST_DEADLINE_MS } = {}) {
     let totalWaitedMs = 0;
 
     for (let attempt = 1; attempt <= retries; attempt++) {
+        if (deadlineAt && Date.now() >= deadlineAt) {
+            throw createDeadlineError("AI request", deadlineMs);
+        }
+
         try {
             return await fn();
         } catch (err) {
+            // Never retry 504 timeout/deadline errors — they already consumed the time budget
+            if (err?.status === 504) {
+                throw err;
+            }
             const is429 = err?.status === 429 || err?.message?.includes("429") || err?.message?.includes("RESOURCE_EXHAUSTED");
             const is503 = err?.status === 503 || err?.message?.toLowerCase().includes("unavailable") || err?.message?.toLowerCase().includes("high demand");
             if ((is429 || is503) && attempt < retries) {
-                const remainingBudgetMs = maxTotalWaitMs - totalWaitedMs;
+                const retryBudgetMs = maxTotalWaitMs - totalWaitedMs;
+                const remainingBudgetMs = deadlineAt
+                    ? Math.min(retryBudgetMs, deadlineAt - Date.now())
+                    : retryBudgetMs;
                 const match = err.message?.match(/retry in (\d+(\.\d+)?)/i);
                 const serverRequestedMs = match ? Math.ceil(parseFloat(match[1])) * 1000 : null;
 
-                // Never block an HTTP worker for 20s+ sleeps: if the server's retry-after exceeds our total wait budget,
-                // or our wait budget is exhausted, fail fast so the client gets an immediate 503 instead of hanging.
+                // Never block an HTTP worker for 20s+ sleeps or past the overall per-request deadline:
+                // if retry-after exceeds our remaining budget, fail fast instead of hanging.
                 if (remainingBudgetMs <= 0 || (serverRequestedMs !== null && serverRequestedMs > remainingBudgetMs)) {
+                    if (deadlineAt && Date.now() >= deadlineAt) {
+                        throw createDeadlineError("AI request", deadlineMs);
+                    }
                     throw err;
                 }
 
@@ -99,8 +130,12 @@ async function callWithRetry(fn, { retries = 3, maxTotalWaitMs = DEFAULT_MAX_RET
     }
 }
 
-async function callGeminiWithTimeout({ model, contents }) {
-    const timeoutMs = getGeminiTimeoutMs();
+async function callGeminiWithTimeout({ model, contents, deadlineAt = null, deadlineMs = DEFAULT_AI_REQUEST_DEADLINE_MS }) {
+    const remainingMs = getRemainingBudgetMs(deadlineAt, getGeminiTimeoutMs());
+    if (deadlineAt && remainingMs <= 0) {
+        throw createDeadlineError("Gemini API request", deadlineMs);
+    }
+    const timeoutMs = remainingMs;
     const controller = new AbortController();
     let timer;
 
@@ -133,14 +168,21 @@ async function callGeminiWithTimeout({ model, contents }) {
     }
 }
 
-async function generateAndValidateJson({ contents, schema, label, maxValidationRetries = 2 }) {
+async function generateAndValidateJson({ contents, schema, label, maxValidationRetries = 2, deadlineAt = null, deadlineMs = DEFAULT_AI_REQUEST_DEADLINE_MS }) {
     let lastReason = "Unknown AI output error";
     const model = getGeminiModel();
 
-    // Retry when Gemini returns empty text, malformed JSON, or JSON failing Zod schema validation
-    // so transient formatting glitches do not immediately fail the user's request or corrupt MongoDB writes.
+    // Retry when Gemini returns empty text, malformed JSON, or JSON failing Zod schema validation,
+    // but halt immediately once the overall per-request deadline expires so retries cannot stack past the HTTP budget.
     for (let attempt = 0; attempt <= maxValidationRetries; attempt++) {
-        const response = await callWithRetry(() => callGeminiWithTimeout({ model, contents }));
+        if (deadlineAt && Date.now() >= deadlineAt) {
+            throw createDeadlineError(`AI ${label} generation`, deadlineMs);
+        }
+
+        const response = await callWithRetry(
+            () => callGeminiWithTimeout({ model, contents, deadlineAt, deadlineMs }),
+            { deadlineAt, deadlineMs }
+        );
 
         const text = response?.text;
         if (!text) {
@@ -240,17 +282,25 @@ Return ONLY the JSON, no markdown, no explanation.`
         ];
     }
 
+    const deadlineMs = getAiRequestDeadlineMs();
+    const deadlineAt = Date.now() + deadlineMs;
+
     return generateAndValidateJson({
         contents: requestContents,
         schema: interviewReportOutputSchema,
         label: "interviewReport",
         maxValidationRetries: 2,
+        deadlineAt,
+        deadlineMs,
     });
 }
 
-async function generatePdfFromHtml(htmlContent) {
+async function generatePdfFromHtml(htmlContent, { deadlineAt = null, deadlineMs = DEFAULT_AI_REQUEST_DEADLINE_MS } = {}) {
     const sanitizedHtml = sanitizeResumeHtml(htmlContent);
-    const puppeteerTimeoutMs = getPuppeteerTimeoutMs();
+    const puppeteerTimeoutMs = getRemainingBudgetMs(deadlineAt, getPuppeteerTimeoutMs());
+    if (deadlineAt && puppeteerTimeoutMs <= 0) {
+        throw createDeadlineError("PDF rendering", deadlineMs);
+    }
     // Lazy-require Puppeteer so importing ai.service for report generation or unit tests avoids loading Chromium config upfront
     const puppeteer = require("puppeteer");
 
@@ -304,14 +354,19 @@ GUIDELINES:
 
 Return ONLY the JSON, no markdown, no explanation.`
 
+  const deadlineMs = getAiRequestDeadlineMs();
+  const deadlineAt = Date.now() + deadlineMs;
+
   const jsonContent = await generateAndValidateJson({
     contents: promptText,
     schema: resumePdfOutputSchema,
     label: "resumePdf",
     maxValidationRetries: 2,
+    deadlineAt,
+    deadlineMs,
   });
 
-  const pdfBuffer = await generatePdfFromHtml(jsonContent.html);
+  const pdfBuffer = await generatePdfFromHtml(jsonContent.html, { deadlineAt, deadlineMs });
   return pdfBuffer;
 }
 
