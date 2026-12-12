@@ -2,6 +2,7 @@ const {Router}=require("express")
 const authController=require("../controllers/auth.controller")
 const router=Router();
 const authMiddleware=require("../middlewares/auth.middleware")
+const { authLimiter } = require("../middlewares/rateLimit.middleware")
 
 /**
  * @description register user
@@ -9,7 +10,7 @@ const authMiddleware=require("../middlewares/auth.middleware")
  * @access public
  */
 
-router.post("/register",authController.registerUserController)
+router.post("/register", authLimiter, authController.registerUserController)
 
 
 /**
@@ -18,7 +19,7 @@ router.post("/register",authController.registerUserController)
  * @access public
  */
 
-router.post("/login",authController.loginUserController)
+router.post("/login", authLimiter, authController.loginUserController)
  
 
 /**

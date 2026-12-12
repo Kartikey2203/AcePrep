@@ -3,6 +3,10 @@ const interviewRouter = express.Router();
 const authMiddleware = require("../middlewares/auth.middleware");
 const interviewController = require("../controllers/interview.controller");
 const upload = require("../middlewares/file.middleware");
+const {
+  reportGenerationLimiter,
+  pdfGenerationLimiter,
+} = require("../middlewares/rateLimit.middleware");
 
 /**
  * @route POST /api/interview/generate-report
@@ -11,6 +15,7 @@ const upload = require("../middlewares/file.middleware");
  */
 interviewRouter.post(
   "/",
+  reportGenerationLimiter,
   authMiddleware,
   upload.single("resume"),
   interviewController.generateInterviewReport
@@ -45,6 +50,7 @@ interviewRouter.get(
  */
 interviewRouter.post(
   "/resume/pdf/:interviewReportId",
+  pdfGenerationLimiter,
   authMiddleware,
   interviewController.generateResumePDF
 );
