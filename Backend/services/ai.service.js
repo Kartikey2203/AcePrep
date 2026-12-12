@@ -1,9 +1,26 @@
 const { GoogleGenAI } = require("@google/genai")
 const puppeteer = require("puppeteer")
 const { z } = require("zod")
+const createDOMPurify = require("dompurify")
+const { JSDOM } = require("jsdom")
 const ai = new GoogleGenAI({
     apiKey: process.env.GOOGLE_GENAI_API_KEY
 })
+
+// Reuse one jsdom window so we do not allocate a new DOM environment on every PDF request
+const { window: jsdomWindow } = new JSDOM("")
+const DOMPurify = createDOMPurify(jsdomWindow)
+
+function sanitizeResumeHtml(htmlContent) {
+    // WHOLE_DOCUMENT + ADD_TAGS:['style'] keeps resume CSS/layout intact while stripping executable scripts,
+    // frames, external resource links, and inline event handlers to prevent XSS/SSRF inside Puppeteer.
+    return DOMPurify.sanitize(htmlContent, {
+        WHOLE_DOCUMENT: true,
+        ADD_TAGS: ["style"],
+        FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "input", "textarea", "button", "select", "link", "meta", "base"],
+        FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onblur", "srcdoc"]
+    })
+}
 
 
 
@@ -117,21 +134,35 @@ the resume should be not so lengthy, it should be 1-2 pages when converted to pd
     return JSON.parse(text);
 }
 
-async function generatePdfFromHtml(htmlContent){
-    
+async function generatePdfFromHtml(htmlContent) {
+    const sanitizedHtml = sanitizeResumeHtml(htmlContent);
+
     const browser = await puppeteer.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
-    const page = await browser.newPage();
-    await page.setContent(htmlContent);
-    const pdf = await page.pdf({
-        format: 'A4',
-        printBackground: true,
-        margin: { top: '1cm', right: '1cm', bottom: '1cm', left: '1cm' }
-    });
-    await browser.close();
-    return pdf;
+
+    try {
+        const page = await browser.newPage();
+
+        // Disable JS execution inside Chromium as defense-in-depth in case any script payload survives HTML sanitization
+        await page.setJavaScriptEnabled(false);
+
+        // Block all subresource/network/file requests so untrusted HTML cannot trigger SSRF or exfiltrate local files
+        await page.setRequestInterception(true);
+        page.on("request", (req) => req.abort());
+
+        await page.setContent(sanitizedHtml, { waitUntil: "domcontentloaded" });
+        const pdf = await page.pdf({
+            format: 'A4',
+            printBackground: true,
+            margin: { top: '1cm', right: '1cm', bottom: '1cm', left: '1cm' }
+        });
+        return pdf;
+    } finally {
+        // Always close Chromium even if rendering fails, preventing leaked browser processes from exhausting server memory
+        await browser.close();
+    }
 }
 
 async function generateResumePDF(resume,selfDescription,jobDescription, userInfo){
@@ -170,7 +201,7 @@ return pdfBuffer;
 
 }
 
-module.exports = { generateInterviewReport, generateResumePDF}
+module.exports = { generateInterviewReport, generateResumePDF, generatePdfFromHtml, sanitizeResumeHtml }
 
 // async function generateContent(prompt) {
 //     const result = await model.generateContent(prompt);
